@@ -71,3 +71,7 @@ Only clone a voice with that person's permission.
 ## The icon
 
 `icon/make_icon.swift` draws it; `icon/build_icon.sh` rebuilds `Resources/AppIcon.icns`.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
