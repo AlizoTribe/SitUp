@@ -1,0 +1,4 @@
+build/
+.DS_Store
+voice/voice_id.txt
+voice/lines.txt

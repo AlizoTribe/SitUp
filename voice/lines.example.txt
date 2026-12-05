@@ -1,0 +1,9 @@
+# One telling-off per line: level|text
+# Level 1 = gentle, 2 = annoyed, 3 = furious.
+# Copy this file to lines.txt and write your own.
+
+1|Sit up straight, love.
+1|Shoulders back, please.
+2|How many times do I have to tell you? Sit up!
+2|Your back is going to stay like that.
+3|That's it. Stand up, walk around, and come back sitting like a person!

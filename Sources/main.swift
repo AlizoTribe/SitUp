@@ -1,0 +1,383 @@
+import AppKit
+import AVFoundation
+import ServiceManagement
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private let camera = PostureCamera()
+    private var tracker = SlouchTracker()
+    private let defaults = UserDefaults.standard
+
+    private let statusLine = NSMenuItem(title: "Starting…", action: nil, keyEquivalent: "")
+    private let detailLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private var calibrateItem: NSMenuItem!
+    private var pauseItem: NSMenuItem!
+    private var soundItem: NSMenuItem!
+    private var loginItem: NSMenuItem!
+    private var sensitivityItems: [Sensitivity: NSMenuItem] = [:]
+
+    private var baselines: [Mode: Sample] = [:]
+    private var baseline: Sample? {
+        get { baselines[mode] }
+        set { baselines[mode] = newValue }
+    }
+    private var modeItems: [Mode: NSMenuItem] = [:]
+    private var autoSwitchItem: NSMenuItem!
+    /// Samples collected just after you sit down, to work out desk or couch.
+    private var detectSamples: [Sample]?
+    private var recentNags: [Date] = []
+    private var voicePlayer: AVAudioPlayer?
+    private var lastClip: URL?
+    private var paused = false
+    private var calibrationStart: Date?
+    private var calibrationSamples: [Sample] = []
+    private var lastSeen = Date.distantPast
+    private let logging = CommandLine.arguments.contains("--log")
+
+    private var sensitivity: Sensitivity {
+        get { Sensitivity(rawValue: defaults.string(forKey: "sensitivity") ?? "") ?? .normal }
+        set { defaults.set(newValue.rawValue, forKey: "sensitivity") }
+    }
+    private var mode: Mode {
+        get { Mode(rawValue: defaults.string(forKey: "mode") ?? "") ?? .desk }
+        set { defaults.set(newValue.rawValue, forKey: "mode"); refreshModeMenu() }
+    }
+    private var autoSwitch: Bool {
+        get { defaults.object(forKey: "autoSwitch") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "autoSwitch") }
+    }
+    private var soundOn: Bool {
+        get { defaults.object(forKey: "sound") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "sound") }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        for mode in Mode.allCases {
+            // "baseline" is where the desk posture was saved before modes existed.
+            let data = defaults.data(forKey: "baseline.\(mode.rawValue)")
+                ?? (mode == .desk ? defaults.data(forKey: "baseline") : nil)
+            if let data, let sample = try? JSONDecoder().decode(Sample.self, from: data) {
+                baselines[mode] = sample
+            }
+        }
+        buildMenu()
+        show(symbol: "figure.stand", title: "Starting…")
+
+        camera.onSample = { [weak self] in self?.handle($0) }
+        camera.onFailure = { [weak self] failure in
+            switch failure {
+            case .denied:
+                self?.show(symbol: "video.slash", title: "Camera access is off",
+                           detail: "Turn it on in System Settings › Privacy & Security › Camera")
+            case .noCamera:
+                self?.show(symbol: "video.slash", title: "No camera found")
+            }
+        }
+        camera.start()
+    }
+
+    // MARK: Menu
+
+    private func buildMenu() {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        statusLine.isEnabled = false
+        detailLine.isEnabled = false
+        detailLine.isHidden = true
+        menu.addItem(statusLine)
+        menu.addItem(detailLine)
+        menu.addItem(.separator())
+
+        calibrateItem = NSMenuItem(title: "Calibrate: sit up straight, then click",
+                                   action: #selector(calibrate), keyEquivalent: "c")
+        calibrateItem.target = self
+        menu.addItem(calibrateItem)
+
+        menu.addItem(.separator())
+        for mode in Mode.allCases {
+            let item = NSMenuItem(title: "", action: #selector(pickMode(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.rawValue
+            modeItems[mode] = item
+            menu.addItem(item)
+        }
+        autoSwitchItem = NSMenuItem(title: "Switch desk/couch automatically",
+                                    action: #selector(toggleAutoSwitch), keyEquivalent: "")
+        autoSwitchItem.target = self
+        autoSwitchItem.state = autoSwitch ? .on : .off
+        menu.addItem(autoSwitchItem)
+        menu.addItem(.separator())
+        refreshModeMenu()
+
+        pauseItem = NSMenuItem(title: "Pause", action: #selector(togglePause), keyEquivalent: "p")
+        pauseItem.target = self
+        menu.addItem(pauseItem)
+
+        let sensitivityMenu = NSMenu()
+        for level in Sensitivity.allCases {
+            let item = NSMenuItem(title: level.label, action: #selector(pickSensitivity(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = level.rawValue
+            item.state = level == sensitivity ? .on : .off
+            sensitivityItems[level] = item
+            sensitivityMenu.addItem(item)
+        }
+        let sensitivityItem = NSMenuItem(title: "Sensitivity", action: nil, keyEquivalent: "")
+        sensitivityItem.submenu = sensitivityMenu
+        menu.addItem(sensitivityItem)
+
+        soundItem = NSMenuItem(title: "Tell me off out loud", action: #selector(toggleSound), keyEquivalent: "")
+        soundItem.target = self
+        soundItem.state = soundOn ? .on : .off
+        menu.addItem(soundItem)
+
+        loginItem = NSMenuItem(title: "Start at login", action: #selector(toggleLogin), keyEquivalent: "")
+        loginItem.target = self
+        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        menu.addItem(loginItem)
+
+        menu.addItem(.separator())
+        let quit = NSMenuItem(title: "Quit SitUp", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(quit)
+        statusItem.menu = menu
+    }
+
+    private func show(symbol: String, title: String, detail: String? = nil,
+                      alert: Bool = false, barText: String = "") {
+        if let button = statusItem.button {
+            var image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+            if alert {
+                image = image?.withSymbolConfiguration(.init(paletteColors: [.systemRed]))
+                image?.isTemplate = false
+            } else {
+                image?.isTemplate = true
+            }
+            button.image = image
+            button.title = barText
+            button.imagePosition = barText.isEmpty ? .imageOnly : .imageLeading
+        }
+        statusLine.title = title
+        detailLine.title = detail ?? ""
+        detailLine.isHidden = detail == nil
+    }
+
+    // MARK: Actions
+
+    private func refreshModeMenu() {
+        for (key, item) in modeItems {
+            item.title = "\(key.label) mode" + (baselines[key] == nil ? " (not calibrated)" : "")
+            item.state = key == mode ? .on : .off
+        }
+        calibrateItem.title = "Calibrate \(mode.label) posture: sit well, then click"
+    }
+
+    @objc private func pickMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let picked = Mode(rawValue: raw) else { return }
+        mode = picked
+        detectSamples = nil
+        tracker.reset()
+    }
+
+    @objc private func toggleAutoSwitch() {
+        autoSwitch.toggle()
+        autoSwitchItem.state = autoSwitch ? .on : .off
+    }
+
+    /// When you come back to the laptop, compare the first few seconds with each
+    /// calibrated posture and switch to the mode you are closest to.
+    private func detectMode(with sample: Sample) {
+        guard autoSwitch, detectSamples != nil else { detectSamples = nil; return }
+        detectSamples!.append(sample)
+        guard detectSamples!.count >= 8, let average = Sample.average(detectSamples!) else { return }
+        detectSamples = nil
+        guard baselines.count > 1, let best = Posture.closestMode(to: average, among: baselines) else { return }
+        log("detected mode=\(best.rawValue)")
+        if best != mode {
+            mode = best
+            tracker.reset()
+        }
+    }
+
+    @objc private func calibrate() {
+        if paused { togglePause() }
+        calibrationStart = Date()
+        calibrationSamples = []
+    }
+
+    @objc private func togglePause() {
+        paused.toggle()
+        pauseItem.title = paused ? "Resume" : "Pause"
+        if paused {
+            camera.stop()
+            calibrationStart = nil
+            tracker.reset()
+            show(symbol: "pause.circle", title: "Paused: camera is off")
+        } else {
+            show(symbol: "figure.stand", title: "Starting…")
+            lastSeen = .distantPast
+            camera.start()
+        }
+    }
+
+    @objc private func pickSensitivity(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let level = Sensitivity(rawValue: raw) else { return }
+        sensitivity = level
+        for (key, item) in sensitivityItems { item.state = key == level ? .on : .off }
+    }
+
+    @objc private func toggleSound() {
+        soundOn.toggle()
+        soundItem.state = soundOn ? .on : .off
+    }
+
+    @objc private func toggleLogin() {
+        let service = SMAppService.mainApp
+        do {
+            if service.status == .enabled { try service.unregister() } else { try service.register() }
+        } catch {
+            NSLog("SitUp: could not change login item: \(error)")
+        }
+        loginItem.state = service.status == .enabled ? .on : .off
+    }
+
+    // MARK: Posture
+
+    private func handle(_ sample: Sample?) {
+        guard !paused else { return }
+        let now = Date()
+
+        if let start = calibrationStart {
+            runCalibration(sample, elapsed: now.timeIntervalSince(start))
+            return
+        }
+
+        guard let sample else {
+            // A couple of missed frames is normal; only say so after a few seconds.
+            if now.timeIntervalSince(lastSeen) > 3 {
+                tracker.reset()
+                show(symbol: "eye.slash", title: "Can't see you")
+            }
+            return
+        }
+        if now.timeIntervalSince(lastSeen) > 15 { detectSamples = [] }
+        lastSeen = now
+        detectMode(with: sample)
+
+        guard let baseline else {
+            show(symbol: "figure.stand", title: "\(mode.label) posture not calibrated yet",
+                 detail: "Sit up straight and choose Calibrate", barText: "?")
+            return
+        }
+
+        let deviation = Posture.deviation(sample, from: baseline, sensitivity: sensitivity)
+        let shouldNag = tracker.update(score: deviation.score, at: now)
+        let percent = Int((tracker.smoothed * 100).rounded())
+
+        if tracker.isSlouching {
+            show(symbol: "exclamationmark.triangle.fill", title: "\(mode.label): slouching, \(deviation.reason)",
+                 detail: "Drift \(percent)% of your limit", alert: true)
+        } else {
+            show(symbol: "figure.stand", title: "\(mode.label): posture is good",
+                 detail: "Drift \(percent)% of your limit")
+        }
+        if shouldNag { nag(reason: deviation.reason) }
+        log("score=\(String(format: "%.2f", deviation.score)) smoothed=\(String(format: "%.2f", tracker.smoothed)) slouching=\(tracker.isSlouching) reason=\(deviation.reason) neck=\(sample.neck.map { String(format: "%.2f", $0) } ?? "-")")
+    }
+
+    private func runCalibration(_ sample: Sample?, elapsed: TimeInterval) {
+        let countdown = 3.0, capture = 2.0
+        if elapsed < countdown {
+            let left = Int((countdown - elapsed).rounded(.up))
+            show(symbol: "figure.stand", title: "Sit up straight… \(left)", barText: "\(left)")
+            return
+        }
+        if let sample { calibrationSamples.append(sample) }
+        show(symbol: "figure.stand", title: "Hold still…", barText: "•")
+        guard elapsed >= countdown + capture else { return }
+
+        calibrationStart = nil
+        guard calibrationSamples.count >= 3, let average = Sample.average(calibrationSamples) else {
+            show(symbol: "eye.slash", title: "Couldn't see you: try Calibrate again")
+            return
+        }
+        baseline = average
+        defaults.set(try? JSONEncoder().encode(average), forKey: "baseline.\(mode.rawValue)")
+        refreshModeMenu()
+        tracker.reset()
+        log("calibrated faceH=\(average.faceH) faceY=\(average.faceY) neck=\(String(describing: average.neck))")
+        show(symbol: "figure.stand", title: "\(mode.label) posture calibrated")
+    }
+
+    /// The telling-off. Plays a voice clip from
+    /// ~/Library/Application Support/SitUp/Voice/<level>/, where level 1 is gentle,
+    /// 2 annoyed and 3 furious. The level rises with each nag in a ten-minute window.
+    /// With no clips, it falls back to the alert sound.
+    private func nag(reason: String) {
+        let now = Date()
+        recentNags = recentNags.filter { now.timeIntervalSince($0) < 600 } + [now]
+        let level = min(3, recentNags.count)
+        log("NAG \(reason) level=\(level)")
+        guard soundOn else { return }
+        if let clip = pickClip(level: level), let player = try? AVAudioPlayer(contentsOf: clip) {
+            lastClip = clip
+            voicePlayer = player
+            player.play()
+        } else {
+            NSSound(named: "Funk")?.play()
+        }
+    }
+
+    /// A random clip at this level, or the nearest lower level that has any.
+    private func pickClip(level: Int) -> URL? {
+        let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("SitUp/Voice")
+        for candidate in stride(from: level, through: 1, by: -1) {
+            let folder = root.appendingPathComponent("\(candidate)")
+            let clips = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
+                .filter { ["mp3", "m4a", "wav"].contains($0.pathExtension.lowercased()) }
+            let fresh = clips.filter { $0 != lastClip }
+            if let pick = (fresh.isEmpty ? clips : fresh).randomElement() { return pick }
+        }
+        return nil
+    }
+
+    private func log(_ line: String) {
+        guard logging else { return }
+        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/SitUp.log")
+        let text = "\(ISO8601DateFormatter().string(from: Date())) \(line)\n"
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile()
+            handle.write(text.data(using: .utf8)!)
+            try? handle.close()
+        } else {
+            try? text.write(to: url, atomically: true, encoding: .utf8)
+        }
+    }
+}
+
+// `SitUp --set-login on|off` turns start-at-login on or off and exits.
+if let flag = CommandLine.arguments.firstIndex(of: "--set-login"), CommandLine.arguments.count > flag + 1 {
+    let service = SMAppService.mainApp
+    do {
+        if CommandLine.arguments[flag + 1] == "on" { try service.register() } else { try service.unregister() }
+    } catch {
+        print("error: \(error)")
+    }
+    let names = ["not registered", "enabled", "requires approval", "not found"]
+    print("start at login: \(names[service.status.rawValue])")
+    exit(service.status == .enabled ? 0 : 1)
+}
+
+// New menu bar icons are added at the far left, where a crowded menu bar hides
+// them behind the notch. Ask for a spot near the right-hand side instead.
+let positionKey = "NSStatusItem Preferred Position Item-0"
+if !UserDefaults.standard.bool(forKey: "positionSet") {
+    UserDefaults.standard.set(250.0, forKey: positionKey)
+    UserDefaults.standard.set(true, forKey: "positionSet")
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.accessory)
+app.run()
