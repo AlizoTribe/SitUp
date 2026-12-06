@@ -63,6 +63,34 @@ check(Posture.closestMode(to: Sample(faceH: 0.26, faceY: 0.58, neck: 0.68, tilt:
 check(Posture.closestMode(to: Sample(faceH: 0.20, faceY: 0.47, neck: 0.52, tilt: 2), among: both) == .couch, "near couch posture picks couch")
 check(Posture.closestMode(to: couch, among: [.desk: base]) == .desk, "one calibrated mode is always picked")
 
+// Head angle and couch-only signals.
+let faceBase = Sample(faceH: 0.43, faceY: 0.64, neck: nil, tilt: nil, pitch: 5, roll: 0)
+func faceOnly(_ pitch: Double, _ roll: Double, faceH: Double = 0.43) -> Sample {
+    Sample(faceH: faceH, faceY: 0.64, neck: nil, tilt: nil, pitch: pitch, roll: roll)
+}
+let nod = Posture.deviation(faceOnly(24, 0), from: faceBase, sensitivity: .normal)
+check(nod.score >= 1 && nod.reason == "head angle", "head dropping is caught with only a face in view")
+let tip = Posture.deviation(faceOnly(5, 18), from: faceBase, sensitivity: .normal)
+check(tip.score >= 1 && tip.reason == "head tipping sideways", "head tipping sideways is caught")
+check(Posture.deviation(faceOnly(9, 3), from: faceBase, sensitivity: .normal).score < 0.5, "small head movement stays low")
+let back = faceOnly(5, 0, faceH: 0.35)
+check(Posture.deviation(back, from: faceBase, sensitivity: .normal, mode: .couch).reason == "sliding back", "sliding back is caught on the couch")
+check(Posture.deviation(back, from: faceBase, sensitivity: .normal, mode: .desk).score == 0, "sitting back at a desk is not a slouch")
+check(Posture.deviation(faceOnly(24, 0), from: Sample(faceH: 0.43, faceY: 0.64), sensitivity: .normal).score == 0, "old calibrations without head angle still work")
+
+// Readings recorded from a real couch session.
+let realBase = Sample(faceH: 0.4296, faceY: 0.5749, neck: nil, tilt: nil, pitch: 7.35, roll: 2.2)
+func real(_ faceH: Double, _ faceY: Double, _ pitch: Double, _ roll: Double) -> Deviation {
+    Posture.deviation(Sample(faceH: faceH, faceY: faceY, neck: nil, tilt: nil, pitch: pitch, roll: roll),
+                      from: realBase, sensitivity: .normal, mode: .couch)
+}
+check(real(0.46, 0.53, 19.42, -4.39).score >= 1, "recorded slouch 1 is caught")
+check(real(0.46, 0.52, 16.26, -6.33).score >= 1, "recorded slouch 2 is caught")
+check(real(0.46, 0.51, 17.75, -3.16).score >= 1, "recorded slouch 3 is caught")
+check(real(0.47, 0.52, 17.75, -1.93).reason == "slumping forward", "it is named slumping forward")
+check(real(0.44, 0.60, 3.60, 3.16).score < 0.6, "recorded upright 1 stays low")
+check(real(0.42, 0.59, 2.29, 5.45).score < 0.6, "recorded upright 2 stays low")
+
 // A brief dip never nags.
 var brief = SlouchTracker()
 var briefNag = false

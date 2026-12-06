@@ -7,6 +7,8 @@ struct Sample: Codable {
     var faceY: Double        // face centre, vertical
     var neck: Double?        // head height above the shoulder line, in shoulder widths
     var tilt: Double?        // shoulder line angle in degrees
+    var pitch: Double?       // head nodding forward or back, in degrees
+    var roll: Double?        // head tipping toward a shoulder, in degrees
 
     static func average(_ samples: [Sample]) -> Sample? {
         guard !samples.isEmpty else { return nil }
@@ -17,7 +19,9 @@ struct Sample: Codable {
             faceH: mean(samples.map(\.faceH))!,
             faceY: mean(samples.map(\.faceY))!,
             neck: mean(samples.compactMap(\.neck)),
-            tilt: mean(samples.compactMap(\.tilt))
+            tilt: mean(samples.compactMap(\.tilt)),
+            pitch: mean(samples.compactMap(\.pitch)),
+            roll: mean(samples.compactMap(\.roll))
         )
     }
 }
@@ -62,6 +66,11 @@ enum Posture {
         if let tilt = s.tilt, let baseTilt = base.tilt {
             parts.append(abs(tilt - baseTilt) / 10)
         }
+        // The camera looks up at you from a lap and straight at you on a desk,
+        // so head angle is a strong hint for which mode you are in.
+        if let pitch = s.pitch, let basePitch = base.pitch {
+            parts.append(abs(pitch - basePitch) / 15)
+        }
         return parts.max()!
     }
 
@@ -70,15 +79,18 @@ enum Posture {
     }
 
     /// How far the sample has drifted from the calibrated good posture.
-    static func deviation(_ s: Sample, from base: Sample, sensitivity: Sensitivity) -> Deviation {
+    static func deviation(_ s: Sample, from base: Sample, sensitivity: Sensitivity,
+                          mode: Mode = .desk) -> Deviation {
         let k = sensitivity.factor
         var parts: [(Double, String)] = []
 
         // Leaning toward the screen: the face gets bigger.
-        parts.append(((s.faceH / base.faceH - 1) / (0.15 * k), "leaning in"))
+        let lean = (s.faceH / base.faceH - 1) / (0.12 * k)
+        parts.append((lean, "leaning in"))
 
         // Sinking in the chair: the head sits lower in the frame.
-        parts.append((((base.faceY - s.faceY) / base.faceH) / (0.25 * k), "sinking down"))
+        let sink = ((base.faceY - s.faceY) / base.faceH) / (0.25 * k)
+        parts.append((sink, "sinking down"))
 
         // Hunching: the head drops toward the shoulders.
         if let neck = s.neck, let baseNeck = base.neck, baseNeck > 0 {
@@ -88,6 +100,27 @@ enum Posture {
         // Leaning sideways: the shoulder line tilts.
         if let tilt = s.tilt, let baseTilt = base.tilt {
             parts.append((abs(tilt - baseTilt) / (10 * k), "leaning sideways"))
+        }
+
+        // Head angle works with only the face in view, which matters when the
+        // shoulders are out of frame.
+        var nod = 0.0
+        if let pitch = s.pitch, let basePitch = base.pitch {
+            nod = abs(pitch - basePitch) / (15 * k)
+            parts.append((nod, "head angle"))
+        }
+
+        // A real slump moves all three a little at once: closer, lower, chin down.
+        // None may cross its own line, so also judge them together.
+        parts.append(((max(0, lean) + max(0, sink) + nod) / 1.6, "slumping forward"))
+        if let roll = s.roll, let baseRoll = base.roll {
+            parts.append((abs(roll - baseRoll) / (15 * k), "head tipping sideways"))
+        }
+
+        // On a couch the laptop sits on you, so slumping slides you back and
+        // away from the camera rather than toward it.
+        if mode == .couch {
+            parts.append(((1 - s.faceH / base.faceH) / (0.15 * k), "sliding back"))
         }
 
         let worst = parts.max { $0.0 < $1.0 }!

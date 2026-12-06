@@ -44,11 +44,22 @@ It compares each frame with your calibrated posture, using four signals:
 | Sinking down | Your head sits lower in the frame |
 | Hunching | Your head drops toward your shoulder line |
 | Leaning sideways | Your shoulder line tilts |
+| Head angle | Your head nods forward or back, or tips toward a shoulder |
+| Slumping forward | Closer, lower and chin down all at once, even if each is small |
+| Sliding back (Couch mode only) | Your face gets smaller as you slide away from the camera |
+
+The shoulder signals need your shoulders in view; the rest work from your face alone.
 
 The rules live in `Sources/PostureLogic.swift`. To run the checks for them:
 
 ```bash
 swiftc -swift-version 5 Sources/PostureLogic.swift Tests/main.swift -o build/logic-tests && ./build/logic-tests
+```
+
+To record the readings for tuning (numbers only, no images) in `~/Library/Logs/SitUp.log`:
+
+```bash
+defaults write local.situp.menubar log -bool true
 ```
 
 ## The voice

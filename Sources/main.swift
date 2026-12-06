@@ -32,7 +32,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var calibrationStart: Date?
     private var calibrationSamples: [Sample] = []
     private var lastSeen = Date.distantPast
-    private let logging = CommandLine.arguments.contains("--log")
+    /// Diagnostics: numbers only, written to ~/Library/Logs/SitUp.log.
+    /// Turn on with `defaults write local.situp.menubar log -bool true`.
+    private let logging = CommandLine.arguments.contains("--log") || UserDefaults.standard.bool(forKey: "log")
+    private var lastLog = Date.distantPast
 
     private var sensitivity: Sensitivity {
         get { Sensitivity(rawValue: defaults.string(forKey: "sensitivity") ?? "") ?? .normal }
@@ -269,7 +272,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        let deviation = Posture.deviation(sample, from: baseline, sensitivity: sensitivity)
+        let deviation = Posture.deviation(sample, from: baseline, sensitivity: sensitivity, mode: mode)
         let shouldNag = tracker.update(score: deviation.score, at: now)
         let percent = Int((tracker.smoothed * 100).rounded())
 
@@ -281,7 +284,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                  detail: "Drift \(percent)% of your limit")
         }
         if shouldNag { nag(reason: deviation.reason) }
-        log("score=\(String(format: "%.2f", deviation.score)) smoothed=\(String(format: "%.2f", tracker.smoothed)) slouching=\(tracker.isSlouching) reason=\(deviation.reason) neck=\(sample.neck.map { String(format: "%.2f", $0) } ?? "-")")
+        if now.timeIntervalSince(lastLog) >= 2 {
+            lastLog = now
+            func f(_ value: Double?) -> String { value.map { String(format: "%.2f", $0) } ?? "-" }
+            log("mode=\(mode.rawValue) score=\(f(deviation.score)) smoothed=\(f(tracker.smoothed)) slouching=\(tracker.isSlouching) reason=\(deviation.reason) faceH=\(f(sample.faceH)) faceY=\(f(sample.faceY)) pitch=\(f(sample.pitch)) roll=\(f(sample.roll)) neck=\(f(sample.neck))")
+        }
     }
 
     private func runCalibration(_ sample: Sample?, elapsed: TimeInterval) {
@@ -304,7 +311,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         defaults.set(try? JSONEncoder().encode(average), forKey: "baseline.\(mode.rawValue)")
         refreshModeMenu()
         tracker.reset()
-        log("calibrated faceH=\(average.faceH) faceY=\(average.faceY) neck=\(String(describing: average.neck))")
+        log("calibrated mode=\(mode.rawValue) faceH=\(average.faceH) faceY=\(average.faceY) pitch=\(String(describing: average.pitch)) roll=\(String(describing: average.roll)) neck=\(String(describing: average.neck))")
         show(symbol: "figure.stand", title: "\(mode.label) posture calibrated")
     }
 

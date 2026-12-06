@@ -77,6 +77,8 @@ final class PostureCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         else { return nil }
         let box = face.boundingBox
         var sample = Sample(faceH: Double(box.height), faceY: Double(box.midY), neck: nil, tilt: nil)
+        sample.pitch = face.pitch.map { $0.doubleValue * 180 / .pi }
+        sample.roll = face.roll.map { $0.doubleValue * 180 / .pi }
 
         if let pose = body.results?.first,
            let l = try? pose.recognizedPoint(.leftShoulder),
