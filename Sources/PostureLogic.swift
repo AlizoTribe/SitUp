@@ -9,6 +9,7 @@ struct Sample: Codable {
     var tilt: Double?        // shoulder line angle in degrees
     var pitch: Double?       // head nodding forward or back, in degrees
     var roll: Double?        // head tipping toward a shoulder, in degrees
+    var shoulderW: Double?   // shoulder width, in frame heights
 
     static func average(_ samples: [Sample]) -> Sample? {
         guard !samples.isEmpty else { return nil }
@@ -21,7 +22,8 @@ struct Sample: Codable {
             neck: mean(samples.compactMap(\.neck)),
             tilt: mean(samples.compactMap(\.tilt)),
             pitch: mean(samples.compactMap(\.pitch)),
-            roll: mean(samples.compactMap(\.roll))
+            roll: mean(samples.compactMap(\.roll)),
+            shoulderW: mean(samples.compactMap(\.shoulderW))
         )
     }
 }
@@ -74,6 +76,15 @@ enum Posture {
         return parts.max()!
     }
 
+    /// False when you are sitting well outside the calibrated position in a way
+    /// that is not a slouch: much further from the camera, or much higher in the
+    /// picture. It means you or the laptop moved, and the calibration is stale.
+    static func fitsCalibration(_ s: Sample, base: Sample) -> Bool {
+        let further = s.faceH / base.faceH < 0.8
+        let higher = (s.faceY - base.faceY) / base.faceH > 0.5
+        return !(further || higher)
+    }
+
     static func closestMode(to s: Sample, among baselines: [Mode: Sample]) -> Mode? {
         baselines.min { distance(s, from: $0.value) < distance(s, from: $1.value) }?.key
     }
@@ -85,7 +96,7 @@ enum Posture {
         var parts: [(Double, String)] = []
 
         // Leaning toward the screen: the face gets bigger.
-        let lean = (s.faceH / base.faceH - 1) / (0.12 * k)
+        let lean = (s.faceH / base.faceH - 1) / (0.10 * k)
         parts.append((lean, "leaning in"))
 
         // Sinking in the chair: the head sits lower in the frame.
@@ -94,7 +105,7 @@ enum Posture {
 
         // Hunching: the head drops toward the shoulders.
         if let neck = s.neck, let baseNeck = base.neck, baseNeck > 0 {
-            parts.append(((1 - neck / baseNeck) / (0.12 * k), "hunching"))
+            parts.append(((1 - neck / baseNeck) / (0.2 * k), "hunching"))
         }
 
         // Leaning sideways: the shoulder line tilts.
@@ -104,10 +115,18 @@ enum Posture {
 
         // Head angle works with only the face in view, which matters when the
         // shoulders are out of frame.
+        // Head pushed toward the screen while the shoulders stay back: the face
+        // grows compared with the shoulders. Unlike "leaning in", this does not
+        // change when the laptop itself moves.
+        if let w = s.shoulderW, let baseW = base.shoulderW, w > 0, baseW > 0 {
+            parts.append((((s.faceH / w) / (base.faceH / baseW) - 1) / (0.08 * k), "head forward"))
+        }
+
         var nod = 0.0
         if let pitch = s.pitch, let basePitch = base.pitch {
-            nod = abs(pitch - basePitch) / (15 * k)
-            parts.append((nod, "head angle"))
+            // Only chin-down counts. Looking up or leaning your head back is not a slouch.
+            nod = max(0, pitch - basePitch) / (20 * k)
+            parts.append((nod, "chin dropping"))
         }
 
         // A real slump moves all three a little at once: closer, lower, chin down.
@@ -115,12 +134,6 @@ enum Posture {
         parts.append(((max(0, lean) + max(0, sink) + nod) / 1.6, "slumping forward"))
         if let roll = s.roll, let baseRoll = base.roll {
             parts.append((abs(roll - baseRoll) / (15 * k), "head tipping sideways"))
-        }
-
-        // On a couch the laptop sits on you, so slumping slides you back and
-        // away from the camera rather than toward it.
-        if mode == .couch {
-            parts.append(((1 - s.faceH / base.faceH) / (0.15 * k), "sliding back"))
         }
 
         let worst = parts.max { $0.0 < $1.0 }!

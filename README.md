@@ -7,7 +7,7 @@ off when you slouch, in a voice of your choosing.
 
 - Lives in the menu bar; no Dock icon, no window.
 - Video is analysed on your Mac with Apple's Vision framework. Nothing is saved or sent anywhere.
-- Separate calibrations for **Desk** and **Couch**, with automatic switching between them.
+- Separate calibrations for **Desk** and **Couch**, with optional automatic switching between them.
 - Nags get angrier the longer you keep slouching: gentle, annoyed, furious.
 
 ## Requirements
@@ -44,17 +44,25 @@ It compares each frame with your calibrated posture, using four signals:
 | Sinking down | Your head sits lower in the frame |
 | Hunching | Your head drops toward your shoulder line |
 | Leaning sideways | Your shoulder line tilts |
-| Head angle | Your head nods forward or back, or tips toward a shoulder |
+| Chin dropping | Your head nods down toward your chest, or tips toward a shoulder |
 | Slumping forward | Closer, lower and chin down all at once, even if each is small |
-| Sliding back (Couch mode only) | Your face gets smaller as you slide away from the camera |
+| Head forward | Your face grows compared with your shoulders (needs shoulders in view) |
 
 The shoulder signals need your shoulders in view; the rest work from your face alone.
 
-The rules live in `Sources/PostureLogic.swift`. To run the checks for them:
+Everything is measured against where you were when you calibrated, and from your
+face alone the camera cannot tell your head moving closer from the laptop moving
+closer. SitUp handles that in three ways:
 
-```bash
-swiftc -swift-version 5 Sources/PostureLogic.swift Tests/main.swift -o build/logic-tests && ./build/logic-tests
-```
+- **Background watching.** It keeps a coarse brightness grid of the background
+  behind you (`Sources/Scene.swift`). If the background shifts, the laptop moved:
+  it waits for the picture to hold still, then takes your posture there as the new
+  good one. If the background stays put and your face grows, that is a real slouch.
+  A plain wall gives it nothing to compare, so small moves against one go unnoticed.
+- **A `?` in the menu bar** when it suspects the calibration is stale: you sit much
+  further back than calibrated, or four nags in a row go unanswered (after which it
+  stops nagging until you sit up or calibrate).
+- **Calibrate**, which takes five seconds, whenever you settle somewhere new.
 
 To record the readings for tuning (numbers only, no images) in `~/Library/Logs/SitUp.log`:
 

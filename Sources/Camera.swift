@@ -7,12 +7,14 @@ final class PostureCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     enum Failure { case denied, noCamera }
 
     /// Called on the main thread. nil means nobody is in view.
-    var onSample: ((Sample?) -> Void)?
+    var onSample: ((Sample?, Scene?) -> Void)?
     var onFailure: ((Failure) -> Void)?
 
     private let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "situp.camera")
     private var configured = false
+    private(set) var shoulderConfidence = -1.0
+    private var lastScene: Scene?
     private var lastAnalysis = Date.distantPast
     private let interval: TimeInterval = 0.4
 
@@ -43,10 +45,14 @@ final class PostureCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         guard let device = AVCaptureDevice.default(for: .video),
               let input = try? AVCaptureDeviceInput(device: device) else { return false }
         session.beginConfiguration()
+        // 4:3 on purpose: on a MacBook the widescreen modes crop the top and
+        // bottom of the picture, which pushes the shoulders out of view.
         session.sessionPreset = .vga640x480
         guard session.canAddInput(input) else { session.commitConfiguration(); return false }
         session.addInput(input)
         let output = AVCaptureVideoDataOutput()
+        // Ask for a format whose first plane is plain brightness, for the background grid.
+        output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
         output.alwaysDiscardsLateVideoFrames = true
         output.setSampleBufferDelegate(self, queue: queue)
         guard session.canAddOutput(output) else { session.commitConfiguration(); return false }
@@ -63,7 +69,46 @@ final class PostureCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
               let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         lastAnalysis = now
         let sample = analyse(pixels)
-        DispatchQueue.main.async { self.onSample?(sample) }
+        let scene = lastScene
+        DispatchQueue.main.async { self.onSample?(sample, scene) }
+    }
+
+    /// Shrinks the frame to a small brightness grid and marks the cells the person covers.
+    private func makeScene(_ pixels: CVPixelBuffer, face box: CGRect) -> Scene? {
+        guard CVPixelBufferGetPlaneCount(pixels) >= 1 else { return nil }
+        CVPixelBufferLockBaseAddress(pixels, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddressOfPlane(pixels, 0) else { return nil }
+        let width = CVPixelBufferGetWidthOfPlane(pixels, 0)
+        let height = CVPixelBufferGetHeightOfPlane(pixels, 0)
+        let stride = CVPixelBufferGetBytesPerRowOfPlane(pixels, 0)
+        let luma = base.assumingMemoryBound(to: UInt8.self)
+        let cols = Scene.cols, rows = Scene.rows, sub = 4
+
+        var cells = [UInt8](repeating: 0, count: cols * rows)
+        var valid = [Bool](repeating: false, count: cols * rows)
+        for r in 0..<rows {
+            for c in 0..<cols {
+                var sum = 0
+                for sy in 0..<sub {
+                    for sx in 0..<sub {
+                        let x = min(width - 1, ((c * sub + sx) * 2 + 1) * width / (cols * sub * 2))
+                        let y = min(height - 1, ((r * sub + sy) * 2 + 1) * height / (rows * sub * 2))
+                        sum += Int(luma[y * stride + x])
+                    }
+                }
+                cells[r * cols + c] = UInt8(sum / (sub * sub))
+
+                // Keep only background: beside the head or above it, never below the chin.
+                let nx = (Double(c) + 0.5) / Double(cols)
+                let ny = 1 - (Double(r) + 0.5) / Double(rows)
+                let aboveChin = ny > Double(box.minY) - 0.2 * Double(box.height)
+                let beside = abs(nx - Double(box.midX)) > 1.1 * Double(box.width)
+                let aboveHead = ny > Double(box.maxY) + 0.25 * Double(box.height)
+                valid[r * cols + c] = aboveChin && (beside || aboveHead)
+            }
+        }
+        return Scene(cells: cells, valid: valid)
     }
 
     private func analyse(_ pixels: CVPixelBuffer) -> Sample? {
@@ -74,22 +119,34 @@ final class PostureCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
         // The biggest face is the person at the desk.
         guard let face = faces.results?.max(by: { $0.boundingBox.height < $1.boundingBox.height })
-        else { return nil }
+        else { lastScene = nil; return nil }
         let box = face.boundingBox
+        lastScene = makeScene(pixels, face: box)
+        let aspect = Double(CVPixelBufferGetWidth(pixels)) / Double(CVPixelBufferGetHeight(pixels))
         var sample = Sample(faceH: Double(box.height), faceY: Double(box.midY), neck: nil, tilt: nil)
         sample.pitch = face.pitch.map { $0.doubleValue * 180 / .pi }
         sample.roll = face.roll.map { $0.doubleValue * 180 / .pi }
 
+        // For diagnostics: how sure Vision is about the weaker shoulder (-1 = no body found).
+        shoulderConfidence = -1
+        if let pose = body.results?.first,
+           let l = try? pose.recognizedPoint(.leftShoulder),
+           let r = try? pose.recognizedPoint(.rightShoulder) {
+            shoulderConfidence = Double(min(l.confidence, r.confidence))
+        }
         if let pose = body.results?.first,
            let l = try? pose.recognizedPoint(.leftShoulder),
            let r = try? pose.recognizedPoint(.rightShoulder),
-           l.confidence > 0.3, r.confidence > 0.3 {
+           l.confidence > 0.5, r.confidence > 0.5 {
             let (a, b) = l.location.x < r.location.x ? (l.location, r.location) : (r.location, l.location)
-            let width = Double(hypot(b.x - a.x, b.y - a.y))
+            // Measure across in frame heights, so it compares with face height.
+            let dx = Double(b.x - a.x) * aspect, dy = Double(b.y - a.y)
+            let width = hypot(dx, dy)
             if width > 0.05 {
+                sample.shoulderW = width
                 let midY = Double(a.y + b.y) / 2
                 sample.neck = (Double(box.midY) - midY) / width
-                sample.tilt = Double(atan2(b.y - a.y, b.x - a.x)) * 180 / .pi
+                sample.tilt = atan2(dy, dx) * 180 / .pi
             }
         }
         return sample

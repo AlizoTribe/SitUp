@@ -36,6 +36,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Turn on with `defaults write local.situp.menubar log -bool true`.
     private let logging = CommandLine.arguments.contains("--log") || UserDefaults.standard.bool(forKey: "log")
     private var lastLog = Date.distantPast
+    /// Since when the readings have not fitted the calibration.
+    private var misfitSince: Date?
+    /// Nags since you last sat up, so it can stop after a few.
+    private var episodeNags = 0
+    /// Background watching: tells the laptop moving from you moving.
+    private var sceneRefs: [Mode: Scene] = [:]
+    private var sceneWatcher = SceneWatcher()
+    private var latestScene: Scene?
+    private var settleSamples: [Sample] = []
+    private var recalibratedAt = Date.distantPast
 
     private var sensitivity: Sensitivity {
         get { Sensitivity(rawValue: defaults.string(forKey: "sensitivity") ?? "") ?? .normal }
@@ -46,7 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         set { defaults.set(newValue.rawValue, forKey: "mode"); refreshModeMenu() }
     }
     private var autoSwitch: Bool {
-        get { defaults.object(forKey: "autoSwitch") as? Bool ?? true }
+        get { defaults.object(forKey: "autoSwitch") as? Bool ?? false }
         set { defaults.set(newValue, forKey: "autoSwitch") }
     }
     private var soundOn: Bool {
@@ -62,11 +72,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let data, let sample = try? JSONDecoder().decode(Sample.self, from: data) {
                 baselines[mode] = sample
             }
+            if let data = defaults.data(forKey: "scene.\(mode.rawValue)"),
+               let scene = try? JSONDecoder().decode(Scene.self, from: data) {
+                sceneRefs[mode] = scene
+            }
         }
         buildMenu()
         show(symbol: "figure.stand", title: "Starting…")
 
-        camera.onSample = { [weak self] in self?.handle($0) }
+        camera.onSample = { [weak self] in self?.handle($0, scene: $1) }
         camera.onFailure = { [weak self] failure in
             switch failure {
             case .denied:
@@ -193,7 +207,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         detectSamples!.append(sample)
         guard detectSamples!.count >= 8, let average = Sample.average(detectSamples!) else { return }
         detectSamples = nil
-        guard baselines.count > 1, let best = Posture.closestMode(to: average, among: baselines) else { return }
+        // Only switch when one calibration is a reasonable match; if neither fits,
+        // a guess would be worse than staying put.
+        guard baselines.count > 1, let best = Posture.closestMode(to: average, among: baselines),
+              Posture.distance(average, from: baselines[best]!) < 1.5 else { return }
         log("detected mode=\(best.rawValue)")
         if best != mode {
             mode = best
@@ -245,7 +262,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Posture
 
-    private func handle(_ sample: Sample?) {
+    private func setSceneRef(_ scene: Scene) {
+        sceneRefs[mode] = scene
+        defaults.set(try? JSONEncoder().encode(scene), forKey: "scene.\(mode.rawValue)")
+        sceneWatcher.reset()
+    }
+
+    private func handle(_ sample: Sample?, scene: Scene?) {
+        latestScene = scene
         guard !paused else { return }
         let now = Date()
 
@@ -272,22 +296,85 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        // Background watching. If the background behind you shifts, the laptop
+        // moved, so the calibration no longer applies: wait for it to come to rest,
+        // then take your posture there as the new good one.
+        if let scene {
+            if sceneRefs[mode] == nil { setSceneRef(scene) }
+            switch sceneWatcher.update(scene: scene, reference: sceneRefs[mode]!, at: now) {
+            case .moved:
+                settleSamples = []
+                tracker.reset()
+                episodeNags = 0
+                log("laptop moved mode=\(mode.rawValue) match=\(sceneWatcher.lastMatch ?? -9)")
+            case .settled:
+                if settleSamples.count >= 5, let average = Sample.average(Array(settleSamples.suffix(12))) {
+                    self.baseline = average
+                    defaults.set(try? JSONEncoder().encode(average), forKey: "baseline.\(mode.rawValue)")
+                    setSceneRef(scene)
+                    refreshModeMenu()
+                    tracker.reset()
+                    misfitSince = nil
+                    recalibratedAt = now
+                    log("auto-calibrated mode=\(mode.rawValue) faceH=\(average.faceH) faceY=\(average.faceY) pitch=\(String(describing: average.pitch))")
+                    return
+                }
+            case .none:
+                break
+            }
+            if sceneWatcher.isUnsettled {
+                settleSamples.append(sample)
+                show(symbol: "figure.stand", title: "\(mode.label): laptop moved, finding your new position…", barText: "•")
+                if now.timeIntervalSince(lastLog) >= 2 {
+                    lastLog = now
+                    log("unsettled mode=\(mode.rawValue) step=\(sceneWatcher.lastStep ?? -9) match=\(sceneWatcher.lastMatch ?? -9) faceH=\(sample.faceH)")
+                }
+                return
+            }
+        }
+
         let deviation = Posture.deviation(sample, from: baseline, sensitivity: sensitivity, mode: mode)
         let shouldNag = tracker.update(score: deviation.score, at: now)
         let percent = Int((tracker.smoothed * 100).rounded())
 
-        if tracker.isSlouching {
+        // Sitting much further back or higher than the calibrated posture is not a
+        // slouch; it means you or the laptop moved, so the calibration is stale.
+        if Posture.fitsCalibration(sample, base: baseline) {
+            misfitSince = nil
+        } else if misfitSince == nil {
+            misfitSince = now
+        }
+        let moved = misfitSince.map { now.timeIntervalSince($0) >= 20 } ?? false
+
+        // The camera cannot tell "my head moved closer" from "the laptop moved
+        // closer". So after four ignored nags in a row, stop nagging and ask.
+        if !tracker.isSlouching { episodeNags = 0 }
+        let gaveUp = episodeNags >= 4
+
+        if tracker.isSlouching && gaveUp {
+            show(symbol: "figure.stand", title: "\(mode.label): still slouching, or have you moved?",
+                 detail: "If you're sitting well, choose Calibrate", barText: "?")
+        } else if tracker.isSlouching {
             show(symbol: "exclamationmark.triangle.fill", title: "\(mode.label): slouching, \(deviation.reason)",
                  detail: "Drift \(percent)% of your limit", alert: true)
+        } else if now.timeIntervalSince(recalibratedAt) < 8 {
+            show(symbol: "figure.stand", title: "\(mode.label): laptop moved, recalibrated",
+                 detail: "Drift \(percent)% of your limit")
+        } else if moved {
+            show(symbol: "figure.stand", title: "\(mode.label): you've moved since calibrating",
+                 detail: "Sit well and choose Calibrate again", barText: "?")
         } else {
             show(symbol: "figure.stand", title: "\(mode.label): posture is good",
                  detail: "Drift \(percent)% of your limit")
         }
-        if shouldNag { nag(reason: deviation.reason) }
+        if shouldNag && !gaveUp {
+            episodeNags += 1
+            nag(reason: deviation.reason)
+        }
         if now.timeIntervalSince(lastLog) >= 2 {
             lastLog = now
             func f(_ value: Double?) -> String { value.map { String(format: "%.2f", $0) } ?? "-" }
-            log("mode=\(mode.rawValue) score=\(f(deviation.score)) smoothed=\(f(tracker.smoothed)) slouching=\(tracker.isSlouching) reason=\(deviation.reason) faceH=\(f(sample.faceH)) faceY=\(f(sample.faceY)) pitch=\(f(sample.pitch)) roll=\(f(sample.roll)) neck=\(f(sample.neck))")
+            log("mode=\(mode.rawValue) score=\(f(deviation.score)) smoothed=\(f(tracker.smoothed)) slouching=\(tracker.isSlouching) reason=\(deviation.reason) faceH=\(f(sample.faceH)) faceY=\(f(sample.faceY)) pitch=\(f(sample.pitch)) roll=\(f(sample.roll)) neck=\(f(sample.neck)) shoulderW=\(f(sample.shoulderW)) shoulderConf=\(f(camera.shoulderConfidence)) moved=\(moved) scene=\(f(sceneWatcher.lastMatch)) step=\(f(sceneWatcher.lastStep)) texture=\(f(scene?.texture))")
         }
     }
 
@@ -309,9 +396,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         baseline = average
         defaults.set(try? JSONEncoder().encode(average), forKey: "baseline.\(mode.rawValue)")
+        if let latestScene { setSceneRef(latestScene) }
         refreshModeMenu()
         tracker.reset()
-        log("calibrated mode=\(mode.rawValue) faceH=\(average.faceH) faceY=\(average.faceY) pitch=\(String(describing: average.pitch)) roll=\(String(describing: average.roll)) neck=\(String(describing: average.neck))")
+        log("calibrated mode=\(mode.rawValue) faceH=\(average.faceH) faceY=\(average.faceY) pitch=\(String(describing: average.pitch)) roll=\(String(describing: average.roll)) shoulderW=\(String(describing: average.shoulderW)) neck=\(String(describing: average.neck))")
         show(symbol: "figure.stand", title: "\(mode.label) posture calibrated")
     }
 

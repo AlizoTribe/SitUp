@@ -20,7 +20,7 @@ let lean = score(Sample(faceH: 0.30, faceY: 0.60, neck: 0.70, tilt: 0))
 check(lean.score >= 1 && lean.reason == "leaning in", "leaning in is caught")
 let sink = score(Sample(faceH: 0.25, faceY: 0.52, neck: 0.70, tilt: 0))
 check(sink.score >= 1 && sink.reason == "sinking down", "sinking down is caught")
-let hunch = score(Sample(faceH: 0.25, faceY: 0.60, neck: 0.58, tilt: 0))
+let hunch = score(Sample(faceH: 0.25, faceY: 0.60, neck: 0.54, tilt: 0))
 check(hunch.score >= 1 && hunch.reason == "hunching", "hunching is caught")
 let side = score(Sample(faceH: 0.25, faceY: 0.60, neck: 0.70, tilt: 12))
 check(side.score >= 1 && side.reason == "leaning sideways", "leaning sideways is caught")
@@ -32,7 +32,7 @@ check(score(Sample(faceH: 0.22, faceY: 0.66, neck: 0.78, tilt: 0)).score == 0, "
 check(score(Sample(faceH: 0.30, faceY: 0.60, neck: nil, tilt: nil)).score >= 1, "face-only still catches leaning in")
 
 // Sensitivity moves the threshold.
-let mild = Sample(faceH: 0.25, faceY: 0.60, neck: 0.63, tilt: 0)
+let mild = Sample(faceH: 0.25, faceY: 0.60, neck: 0.58, tilt: 0)
 check(score(mild, .strict).score >= 1 && score(mild, .relaxed).score < 1, "sensitivity changes the verdict")
 
 // Tracker: nags after the hold time, repeats, and resets on recovery.
@@ -68,14 +68,13 @@ let faceBase = Sample(faceH: 0.43, faceY: 0.64, neck: nil, tilt: nil, pitch: 5, 
 func faceOnly(_ pitch: Double, _ roll: Double, faceH: Double = 0.43) -> Sample {
     Sample(faceH: faceH, faceY: 0.64, neck: nil, tilt: nil, pitch: pitch, roll: roll)
 }
-let nod = Posture.deviation(faceOnly(24, 0), from: faceBase, sensitivity: .normal)
-check(nod.score >= 1 && nod.reason == "head angle", "head dropping is caught with only a face in view")
+let nod = Posture.deviation(faceOnly(27, 0), from: faceBase, sensitivity: .normal)
+check(nod.score >= 1 && nod.reason == "chin dropping", "chin dropping is caught with only a face in view")
+check(Posture.deviation(faceOnly(-25, 0), from: faceBase, sensitivity: .normal).score == 0, "looking up is not a slouch")
 let tip = Posture.deviation(faceOnly(5, 18), from: faceBase, sensitivity: .normal)
 check(tip.score >= 1 && tip.reason == "head tipping sideways", "head tipping sideways is caught")
 check(Posture.deviation(faceOnly(9, 3), from: faceBase, sensitivity: .normal).score < 0.5, "small head movement stays low")
-let back = faceOnly(5, 0, faceH: 0.35)
-check(Posture.deviation(back, from: faceBase, sensitivity: .normal, mode: .couch).reason == "sliding back", "sliding back is caught on the couch")
-check(Posture.deviation(back, from: faceBase, sensitivity: .normal, mode: .desk).score == 0, "sitting back at a desk is not a slouch")
+check(Posture.deviation(faceOnly(5, 0, faceH: 0.35), from: faceBase, sensitivity: .normal, mode: .couch).score == 0, "sitting back is not a slouch")
 check(Posture.deviation(faceOnly(24, 0), from: Sample(faceH: 0.43, faceY: 0.64), sensitivity: .normal).score == 0, "old calibrations without head angle still work")
 
 // Readings recorded from a real couch session.
@@ -90,6 +89,74 @@ check(real(0.46, 0.51, 17.75, -3.16).score >= 1, "recorded slouch 3 is caught")
 check(real(0.47, 0.52, 17.75, -1.93).reason == "slumping forward", "it is named slumping forward")
 check(real(0.44, 0.60, 3.60, 3.16).score < 0.6, "recorded upright 1 stays low")
 check(real(0.42, 0.59, 2.29, 5.45).score < 0.6, "recorded upright 2 stays low")
+
+// Head pushed forward while the shoulders stay put.
+let withShoulders = Sample(faceH: 0.40, faceY: 0.60, neck: 0.5, tilt: 0, pitch: 5, roll: 0, shoulderW: 1.0)
+let jut = Posture.deviation(Sample(faceH: 0.44, faceY: 0.60, neck: 0.5, tilt: 0, pitch: 5, roll: 0, shoulderW: 1.01),
+                            from: withShoulders, sensitivity: .normal)
+check(jut.score >= 1 && jut.reason == "head forward", "head forward with still shoulders is caught")
+let closer = Posture.deviation(Sample(faceH: 0.42, faceY: 0.60, neck: 0.5, tilt: 0, pitch: 5, roll: 0, shoulderW: 1.05),
+                               from: withShoulders, sensitivity: .normal)
+check(closer.score < 1, "laptop moving a little closer is not head forward")
+
+// Recorded test: sitting upright, then head pushed forward, far from where
+// either mode had been calibrated.
+let staleDesk = Sample(faceH: 0.459, faceY: 0.686)
+let recordedUpright = Sample(faceH: 0.257, faceY: 0.885, neck: nil, tilt: nil, pitch: -1.7, roll: -2.1)
+let recordedForward = Sample(faceH: 0.397, faceY: 0.793, neck: nil, tilt: nil, pitch: 15.1, roll: -1.1)
+check(!Posture.fitsCalibration(recordedUpright, base: staleDesk), "a stale calibration is noticed")
+check(Posture.deviation(recordedForward, from: staleDesk, sensitivity: .normal).score < 1, "which is why the stale one missed head forward")
+check(Posture.fitsCalibration(recordedForward, base: recordedUpright), "a fresh calibration fits")
+check(Posture.deviation(recordedForward, from: recordedUpright, sensitivity: .normal).score >= 2, "and catches head forward easily")
+check(Posture.fitsCalibration(Sample(faceH: 0.24, faceY: 0.90), base: recordedUpright), "small moves still fit")
+
+// Background watching.
+func pattern(shift: Int = 0, gain: Double = 1, offset: Double = 0, noise: Int = 0, flat: Bool = false) -> Scene {
+    var cells: [UInt8] = [], valid: [Bool] = []
+    for r in 0..<Scene.rows {
+        for c in 0..<Scene.cols {
+            let x = c + shift
+            var value = flat ? 120.0 : 60 + Double((x &* 2654435761 &+ r &* 40503 &+ (x * r) % 7 * 977) % 127)
+            value = value * gain + offset + Double(((c * 13 + r * 7) % (2 * noise + 1)) - noise)
+            cells.append(UInt8(max(0, min(255, value))))
+            valid.append(c < 8 || c >= 24 || r < 4)      // person in the middle
+        }
+    }
+    return Scene(cells: cells, valid: valid)
+}
+let room = pattern()
+check((Scene.similarity(room, pattern(noise: 3)) ?? 0) > 0.95, "same background with noise matches")
+check((Scene.similarity(room, pattern(gain: 0.7, offset: 20)) ?? 0) > 0.95, "exposure change still matches")
+check((Scene.similarity(room, pattern(shift: 3)) ?? 1) < 0.6, "shifted background does not match")
+check(Scene.similarity(room, pattern(flat: true)) == 0, "a plain wall against a detailed room is a different view")
+check(Scene.similarity(pattern(flat: true), pattern(flat: true)) == nil, "two plain walls give no verdict")
+func gradientWall(shift: Int) -> Scene {
+    var cells: [UInt8] = []
+    for r in 0..<Scene.rows { for c in 0..<Scene.cols { cells.append(UInt8(150 + (c + shift) + r)) } }
+    return Scene(cells: cells, valid: room.valid)
+}
+check(Scene.similarity(gradientWall(shift: 0), gradientWall(shift: 6)) == nil, "a plain wall with a light gradient gives no verdict either")
+
+var watcher = SceneWatcher()
+var reference = room
+var events: [(Double, SceneWatcher.Event)] = []
+t = 0
+while t <= 30 {
+    // Still for 5s, laptop moves from 5s to 12s (background keeps changing), then rests.
+    let scene = t < 5 ? room : (t < 12 ? pattern(shift: 3 + Int(t * 2.5)) : pattern(shift: 40))
+    let event = watcher.update(scene: scene, reference: reference, at: t0.addingTimeInterval(t))
+    if event == .settled { reference = scene }      // the app recalibrates here
+    if event != .none { events.append((t, event)) }
+    t += 0.4
+}
+check(events.count == 2 && events[0].1 == .moved && events[1].1 == .settled, "laptop move is noticed, then settles (got \(events.map { "\($0.0) \($0.1)" }))")
+check(events.count == 2 && events[0].0 >= 8.9 && events[0].0 < 11 && events[1].0 >= 16.9 && events[1].0 < 19, "it waits for the laptop to rest before settling")
+
+var calm = SceneWatcher()
+var calmEvents = 0
+t = 0
+while t <= 30 { if calm.update(scene: pattern(noise: 4), reference: room, at: t0.addingTimeInterval(t)) != .none { calmEvents += 1 }; t += 0.4 }
+check(calmEvents == 0, "a still laptop never triggers")
 
 // A brief dip never nags.
 var brief = SlouchTracker()
