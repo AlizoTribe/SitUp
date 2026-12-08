@@ -32,7 +32,9 @@ The app is signed ad hoc, so macOS may ask for camera access again after each re
 2. Pick **Desk mode** or **Couch mode**, sit the way you consider good, and choose **Calibrate**.
 3. Slouch. After 8 seconds the icon turns red and you get told off; it repeats every 30 seconds until you sit up.
 
-The menu also has Pause (turns the camera off), Sensitivity, and a switch for the voice.
+Under **When I slouch** you choose how it tells you: **Say it out loud** (a voice
+clip, see below), **Show a notification** (a macOS banner that disappears once you
+sit up), or both. The menu also has Pause (turns the camera off) and Sensitivity.
 
 ## How it detects slouching
 

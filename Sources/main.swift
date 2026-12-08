@@ -13,6 +13,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var calibrateItem: NSMenuItem!
     private var pauseItem: NSMenuItem!
     private var soundItem: NSMenuItem!
+    private var notifyItem: NSMenuItem!
+    private let banner = SlouchBanner()
+    /// While a "Try it now" test banner is up, posture updates leave it alone.
+    private var bannerTestUntil = Date.distantPast
     private var loginItem: NSMenuItem!
     private var sensitivityItems: [Sensitivity: NSMenuItem] = [:]
 
@@ -63,8 +67,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         get { defaults.object(forKey: "sound") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "sound") }
     }
+    private var notifyOn: Bool {
+        get { defaults.object(forKey: "notify") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "notify") }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        banner.onClick = { [weak self] in self?.statusItem.button?.performClick(nil) }
+        // `--try-alert` plays the chosen alerts once at launch, for testing.
+        if CommandLine.arguments.contains("--try-alert") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.tryAlert() }
+        }
         for mode in Mode.allCases {
             // "baseline" is where the desk posture was saved before modes existed.
             let data = defaults.data(forKey: "baseline.\(mode.rawValue)")
@@ -143,10 +156,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sensitivityItem.submenu = sensitivityMenu
         menu.addItem(sensitivityItem)
 
-        soundItem = NSMenuItem(title: "Tell me off out loud", action: #selector(toggleSound), keyEquivalent: "")
+        let alertMenu = NSMenu()
+        soundItem = NSMenuItem(title: "Say it out loud", action: #selector(toggleSound), keyEquivalent: "")
         soundItem.target = self
         soundItem.state = soundOn ? .on : .off
-        menu.addItem(soundItem)
+        alertMenu.addItem(soundItem)
+        notifyItem = NSMenuItem(title: "Show a notification", action: #selector(toggleNotify), keyEquivalent: "")
+        notifyItem.target = self
+        notifyItem.state = notifyOn ? .on : .off
+        alertMenu.addItem(notifyItem)
+        alertMenu.addItem(.separator())
+        let tryItem = NSMenuItem(title: "Try it now", action: #selector(tryAlert), keyEquivalent: "")
+        tryItem.target = self
+        alertMenu.addItem(tryItem)
+        let alertItem = NSMenuItem(title: "When I slouch", action: nil, keyEquivalent: "")
+        alertItem.submenu = alertMenu
+        menu.addItem(alertItem)
 
         loginItem = NSMenuItem(title: "Start at login", action: #selector(toggleLogin), keyEquivalent: "")
         loginItem.target = self
@@ -250,6 +275,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         soundItem.state = soundOn ? .on : .off
     }
 
+    @objc private func toggleNotify() {
+        notifyOn.toggle()
+        notifyItem.state = notifyOn ? .on : .off
+        if !notifyOn { clearSlouchNotification() }
+    }
+
+    /// Plays the alerts you have chosen, without slouching first.
+    @objc private func tryAlert() {
+        if notifyOn {
+            showSlouchNotification(reason: "testing the alert", level: 1)
+            // Clear the test banner after a few seconds, as sitting up would.
+            bannerTestUntil = Date().addingTimeInterval(6)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+                guard let self, !self.tracker.isSlouching else { return }
+                self.clearSlouchNotification()
+            }
+        }
+        if soundOn {
+            if let clip = pickClip(level: 1), let player = try? AVAudioPlayer(contentsOf: clip) {
+                voicePlayer = player
+                player.play()
+            } else {
+                NSSound(named: "Funk")?.play()
+            }
+        }
+    }
+
+    // MARK: Notifications
+
+    /// Shows the pop-up. A repeat nag updates it in place, and it goes away once
+    /// you sit up (or click it).
+    private func showSlouchNotification(reason: String, level: Int) {
+        let title = ["Sit up straight", "Sit up. Now.", "SIT UP!"][level - 1]
+        banner.show(title: title, body: "\(mode.label) mode: you're \(reason).", urgent: level > 1)
+    }
+
+    private func clearSlouchNotification() {
+        banner.hide()
+    }
+
+
     @objc private func toggleLogin() {
         let service = SMAppService.mainApp
         do {
@@ -348,7 +414,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // The camera cannot tell "my head moved closer" from "the laptop moved
         // closer". So after four ignored nags in a row, stop nagging and ask.
-        if !tracker.isSlouching { episodeNags = 0 }
+        if !tracker.isSlouching {
+            episodeNags = 0
+            if now > bannerTestUntil { clearSlouchNotification() }
+        }
         let gaveUp = episodeNags >= 4
 
         if tracker.isSlouching && gaveUp {
@@ -412,6 +481,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         recentNags = recentNags.filter { now.timeIntervalSince($0) < 600 } + [now]
         let level = min(3, recentNags.count)
         log("NAG \(reason) level=\(level)")
+        if notifyOn { showSlouchNotification(reason: reason, level: level) }
         guard soundOn else { return }
         if let clip = pickClip(level: level), let player = try? AVAudioPlayer(contentsOf: clip) {
             lastClip = clip
