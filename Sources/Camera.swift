@@ -7,7 +7,10 @@ final class PostureCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     enum Failure { case denied, noCamera }
 
     /// Called on the main thread. nil means nobody is in view.
-    var onSample: ((Sample?, Scene?) -> Void)?
+    /// Called on the main thread with the posture sample, the background, and how
+    /// close the nearest fingertip is to your mouth (in face heights, nil when no
+    /// hand or face is found).
+    var onSample: ((Sample?, Scene?, Double?) -> Void)?
     var onFailure: ((Failure) -> Void)?
 
     private let session = AVCaptureSession()
@@ -15,6 +18,9 @@ final class PostureCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var configured = false
     private(set) var shoulderConfidence = -1.0
     private var lastScene: Scene?
+    private var lastMouthGap: Double?
+    /// The last face seen, so a hand covering the face can still be placed.
+    private var lastFace: (box: CGRect, at: Date)?
     private var lastAnalysis = Date.distantPast
     private let interval: TimeInterval = 0.4
 
@@ -79,7 +85,8 @@ final class PostureCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         lastAnalysis = now
         let sample = analyse(pixels)
         let scene = lastScene
-        DispatchQueue.main.async { self.onSample?(sample, scene) }
+        let gap = lastMouthGap
+        DispatchQueue.main.async { self.onSample?(sample, scene, gap) }
     }
 
     /// Shrinks the frame to a small brightness grid and marks the cells the person covers.
@@ -123,15 +130,37 @@ final class PostureCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private func analyse(_ pixels: CVPixelBuffer) -> Sample? {
         let faces = VNDetectFaceRectanglesRequest()
         let body = VNDetectHumanBodyPoseRequest()
+        let hands = VNDetectHumanHandPoseRequest()
+        hands.maximumHandCount = 2
         let handler = VNImageRequestHandler(cvPixelBuffer: pixels, orientation: .up)
-        try? handler.perform([faces, body])
+        try? handler.perform([faces, body, hands])
+        let aspect = Double(CVPixelBufferGetWidth(pixels)) / Double(CVPixelBufferGetHeight(pixels))
+
+        // Fingertips near the mouth. A hand at the mouth often hides part of the
+        // face, so fall back on where the face was a moment ago.
+        let found = faces.results?.max(by: { $0.boundingBox.height < $1.boundingBox.height })
+        if let found { lastFace = (found.boundingBox, Date()) }
+        lastMouthGap = nil
+        if let faceBox = found?.boundingBox ?? lastFace.flatMap({ Date().timeIntervalSince($0.at) < 3 ? $0.box : nil }) {
+            let tips: [VNHumanHandPoseObservation.JointName] = [.thumbTip, .indexTip, .middleTip, .ringTip, .littleTip]
+            var points: [Point2] = []
+            for hand in hands.results ?? [] {
+                for joint in tips {
+                    if let p = try? hand.recognizedPoint(joint), p.confidence > 0.3 {
+                        points.append(Point2(x: Double(p.location.x), y: Double(p.location.y)))
+                    }
+                }
+            }
+            let mouth = Mouth.position(faceMinX: Double(faceBox.minX), faceMinY: Double(faceBox.minY),
+                                       faceW: Double(faceBox.width), faceH: Double(faceBox.height))
+            lastMouthGap = Mouth.gap(fingertips: points, mouth: mouth, faceH: Double(faceBox.height), aspect: aspect)
+        }
 
         // The biggest face is the person at the desk.
         guard let face = faces.results?.max(by: { $0.boundingBox.height < $1.boundingBox.height })
         else { lastScene = nil; return nil }
         let box = face.boundingBox
         lastScene = makeScene(pixels, face: box)
-        let aspect = Double(CVPixelBufferGetWidth(pixels)) / Double(CVPixelBufferGetHeight(pixels))
         var sample = Sample(faceH: Double(box.height), faceY: Double(box.midY), neck: nil, tilt: nil)
         sample.pitch = face.pitch.map { $0.doubleValue * 180 / .pi }
         sample.roll = face.roll.map { $0.doubleValue * 180 / .pi }

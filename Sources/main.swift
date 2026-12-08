@@ -15,6 +15,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var soundItem: NSMenuItem!
     private var notifyItem: NSMenuItem!
     private let banner = SlouchBanner()
+    // Nail biting.
+    private let biteBanner = SlouchBanner(slot: 1, symbol: "hand.raised.fill")
+    private var biteTracker = BiteTracker()
+    private var biteItem: NSMenuItem!
+    private var biteStatsItem: NSMenuItem!
+    private var biteLog = BiteLog(day: "")
+    private var lastBiteLog = Date.distantPast
+    private var biteWatch: Bool {
+        get { defaults.object(forKey: "biteWatch") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "biteWatch") }
+    }
     /// While a "Try it now" test banner is up, posture updates leave it alone.
     private var bannerTestUntil = Date.distantPast
     private var loginItem: NSMenuItem!
@@ -97,7 +108,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         buildMenu()
         show(symbol: "figure.stand", title: "Starting…")
 
-        camera.onSample = { [weak self] in self?.handle($0, scene: $1) }
+        let storedLog = defaults.data(forKey: "biteLog").flatMap { try? JSONDecoder().decode(BiteLog.self, from: $0) }
+        biteLog = BiteLog.current(stored: storedLog, at: Date())
+        camera.onSample = { [weak self] sample, scene, gap in
+            self?.handleBiting(gap: gap)
+            self?.handle(sample, scene: scene)
+        }
+        biteBanner.onClick = { [weak self] in self?.statusItem.button?.performClick(nil) }
         camera.onFailure = { [weak self] failure in
             switch failure {
             case .denied:
@@ -176,9 +193,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let tryItem = NSMenuItem(title: "Try it now", action: #selector(tryAlert), keyEquivalent: "")
         tryItem.target = self
         alertMenu.addItem(tryItem)
-        let alertItem = NSMenuItem(title: "When I slouch", action: nil, keyEquivalent: "")
+        let alertItem = NSMenuItem(title: "When I slouch or bite my nails", action: nil, keyEquivalent: "")
         alertItem.submenu = alertMenu
         menu.addItem(alertItem)
+
+        menu.addItem(.separator())
+        biteItem = NSMenuItem(title: "Watch for nail biting", action: #selector(toggleBiteWatch), keyEquivalent: "")
+        biteItem.target = self
+        biteItem.state = biteWatch ? .on : .off
+        menu.addItem(biteItem)
+        biteStatsItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        biteStatsItem.isEnabled = false
+        menu.addItem(biteStatsItem)
+        menu.addItem(.separator())
 
         loginItem = NSMenuItem(title: "Start at login", action: #selector(toggleLogin), keyEquivalent: "")
         loginItem.target = self
@@ -306,6 +333,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 NSSound(named: "Funk")?.play()
             }
+        }
+    }
+
+    // MARK: Nail biting
+
+    @objc private func toggleBiteWatch() {
+        biteWatch.toggle()
+        biteItem.state = biteWatch ? .on : .off
+        if !biteWatch {
+            biteTracker.reset()
+            biteBanner.hide()
+        }
+    }
+
+    private func refreshBiteStats() {
+        guard let biteStatsItem else { return }
+        biteLog = BiteLog.current(stored: biteLog, at: Date())
+        let total = biteLog.seconds + biteTracker.ongoing(at: Date())
+        let times = biteLog.count + (biteTracker.isBiting ? 1 : 0)
+        biteStatsItem.title = times == 0
+            ? "No nail biting today"
+            : "Nail biting today: \(times) time\(times == 1 ? "" : "s"), \(BiteLog.format(total))"
+    }
+
+    private func handleBiting(gap: Double?) {
+        refreshBiteStats()
+        guard biteWatch, !paused, calibrationStart == nil else { return }
+        let now = Date()
+        switch biteTracker.update(gap: gap, at: now) {
+        case .started:
+            log("BITE started gap=\(gap ?? -1)")
+            if soundOn { NSSound(named: "Funk")?.play() }
+        case .ended(let seconds):
+            biteLog = BiteLog.current(stored: biteLog, at: now)
+            biteLog.count += 1
+            biteLog.seconds += seconds
+            defaults.set(try? JSONEncoder().encode(biteLog), forKey: "biteLog")
+            biteBanner.hide()
+            log("BITE ended seconds=\(seconds) today=\(biteLog.count)x \(biteLog.seconds)s")
+        case .none:
+            break
+        }
+        // The pop-up stays up while you bite, with the clock running.
+        if biteTracker.isBiting && notifyOn {
+            let now = biteTracker.ongoing(at: Date())
+            biteBanner.show(title: "Hands away from your mouth",
+                            body: "Biting for \(BiteLog.format(now)). Today: \(BiteLog.format(biteLog.seconds + now)).",
+                            urgent: true)
+        }
+        refreshBiteStats()
+        if now.timeIntervalSince(lastBiteLog) >= 2, let gap, gap < 1.5 {
+            lastBiteLog = now
+            log("bite gap=\(String(format: "%.2f", gap)) biting=\(biteTracker.isBiting)")
         }
     }
 

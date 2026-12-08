@@ -158,6 +158,44 @@ t = 0
 while t <= 30 { if calm.update(scene: pattern(noise: 4), reference: room, at: t0.addingTimeInterval(t)) != .none { calmEvents += 1 }; t += 0.4 }
 check(calmEvents == 0, "a still laptop never triggers")
 
+// Nail biting.
+let mouth = Mouth.position(faceMinX: 0.4, faceMinY: 0.4, faceW: 0.2, faceH: 0.3)
+check(abs(mouth.x - 0.5) < 1e-9 && abs(mouth.y - 0.46) < 1e-9, "mouth sits low in the face box")
+let atMouth = Mouth.gap(fingertips: [Point2(x: 0.51, y: 0.47), Point2(x: 0.7, y: 0.2)], mouth: mouth, faceH: 0.3, aspect: 4.0 / 3)!
+check(atMouth < 0.1, "a fingertip at the mouth has a small gap")
+let onChin = Mouth.gap(fingertips: [Point2(x: 0.5, y: 0.30)], mouth: mouth, faceH: 0.3, aspect: 4.0 / 3)!
+check(onChin > 0.35, "a hand under the chin is not at the mouth")
+check(Mouth.gap(fingertips: [], mouth: mouth, faceH: 0.3, aspect: 1) == nil, "no hands, no gap")
+
+var bite = BiteTracker()
+var biteEvents: [String] = []
+t = 0
+while t <= 20 {
+    // Hand at the mouth from 2s to 9s, with one missed frame at 5s.
+    let gap: Double? = (t >= 2 && t < 9 && abs(t - 5) > 0.2) ? 0.1 : nil
+    switch bite.update(gap: gap, at: t0.addingTimeInterval(t)) {
+    case .started: biteEvents.append("started \(Int(t.rounded()))")
+    case .ended(let s): biteEvents.append("ended \(Int(s.rounded()))")
+    case .none: break
+    }
+    t += 0.4
+}
+check(biteEvents == ["started 4", "ended 7"], "a 7-second bite is one episode of about 7s (got \(biteEvents))")
+
+var brush = BiteTracker()
+var brushStarted = false
+t = 0
+while t <= 10 {
+    if case .started = brush.update(gap: (t >= 2 && t < 3) ? 0.1 : 0.9, at: t0.addingTimeInterval(t)) { brushStarted = true }
+    t += 0.4
+}
+check(!brushStarted, "touching your face for a second does not count")
+
+let today = Date()
+check(BiteLog.current(stored: BiteLog(day: "2000-01-01", count: 5, seconds: 90), at: today).count == 0, "yesterday's log starts fresh")
+check(BiteLog.current(stored: BiteLog(day: BiteLog.dayKey(today), count: 5, seconds: 90), at: today).count == 5, "today's log carries on")
+check(BiteLog.format(45) == "45s" && BiteLog.format(125) == "2m 5s" && BiteLog.format(3700) == "1h 1m", "time reads naturally")
+
 // A brief dip never nags.
 var brief = SlouchTracker()
 var briefNag = false

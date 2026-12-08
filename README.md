@@ -36,7 +36,12 @@ The app is signed ad hoc, so macOS may ask for camera access again after each re
 2. Pick **Desk mode** or **Couch mode**, sit the way you consider good, and choose **Calibrate**.
 3. Slouch. After 8 seconds the icon turns red and you get told off; it repeats every 30 seconds until you sit up.
 
-Under **When I slouch** you choose how it tells you: **Say it out loud** (a voice
+It also watches for **nail biting**: when a fingertip stays at your mouth for a
+second and a half, a second pop-up appears with a running clock and stays until
+your hand comes away, and the menu keeps today's count and total time. Turn it off
+with **Watch for nail biting**.
+
+Under **When I slouch or bite my nails** you choose how it tells you: **Say it out loud** (a voice
 clip, see below), **Show a notification** (a macOS banner that disappears once you
 sit up), or both. The menu also has Pause (turns the camera off) and Sensitivity.
 

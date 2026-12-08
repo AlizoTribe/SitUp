@@ -15,6 +15,14 @@ final class SlouchBanner {
     var onClick: (() -> Void)?
 
     private let size = NSSize(width: 344, height: 74)
+    /// 0 = top-right corner, 1 = just below it, so two banners can show at once.
+    private let slot: Int
+    private let symbol: String
+
+    init(slot: Int = 0, symbol: String = "exclamationmark.triangle.fill") {
+        self.slot = slot
+        self.symbol = symbol
+    }
 
     var isVisible: Bool { panel?.isVisible ?? false }
 
@@ -23,14 +31,15 @@ final class SlouchBanner {
         self.panel = panel
         titleLabel.stringValue = title
         bodyLabel.stringValue = body
-        var image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: nil)
+        var image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         image = image?.withSymbolConfiguration(.init(pointSize: 22, weight: .semibold)
             .applying(.init(paletteColors: [urgent ? .systemRed : .systemOrange])))
         iconView.image = image
 
         guard let screen = NSScreen.main else { return }
         let visible = screen.visibleFrame
-        let target = NSRect(x: visible.maxX - size.width - 12, y: visible.maxY - size.height - 12,
+        let target = NSRect(x: visible.maxX - size.width - 12,
+                            y: visible.maxY - size.height - 12 - CGFloat(slot) * (size.height + 10),
                             width: size.width, height: size.height)
         if panel.isVisible {
             panel.setFrame(target, display: true)
