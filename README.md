@@ -6,7 +6,7 @@ A macOS menu bar app that watches your posture through the webcam and tells you
 off when you slouch, in a voice of your choosing.
 
 <p align="center">
-  <img src="docs/demo.gif" width="480" alt="Sitting up straight, then leaning in toward the screen until SitUp's pop-up says &quot;Sit up. Now.&quot;, then sitting back up as it clears">
+  <img src="docs/demo.gif" width="480" alt="Leaning in toward the screen until SitUp's pop-up says &quot;Sit up. Now.&quot;, sitting back up as it clears, then slouching again until it says &quot;SIT UP!&quot;">
 </p>
 
 - Lives in the menu bar; no Dock icon, no window.
