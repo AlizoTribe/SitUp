@@ -11,6 +11,10 @@ final class SlouchBanner {
     private let titleLabel = NSTextField(labelWithString: "")
     private let bodyLabel = NSTextField(labelWithString: "")
     private let iconView = NSImageView()
+    private let closeButton = NSButton()
+    /// Set when you close the pop-up with its x; it stays closed until `hide()`
+    /// is called (the episode is over) or a `show` that is allowed to reopen it.
+    private(set) var dismissed = false
     /// Called when the banner is clicked.
     var onClick: (() -> Void)?
 
@@ -26,7 +30,11 @@ final class SlouchBanner {
 
     var isVisible: Bool { panel?.isVisible ?? false }
 
-    func show(title: String, body: String, urgent: Bool) {
+    /// `reopen: false` keeps a pop-up you closed closed (used for updates that
+    /// arrive every frame); a fresh alert passes `true` and brings it back.
+    func show(title: String, body: String, urgent: Bool, reopen: Bool = true) {
+        if reopen { dismissed = false }
+        guard !dismissed else { return }
         let panel = self.panel ?? makePanel()
         self.panel = panel
         titleLabel.stringValue = title
@@ -58,6 +66,17 @@ final class SlouchBanner {
     }
 
     func hide() {
+        dismissed = false
+        slideAway()
+    }
+
+    /// Closed with the x: hide and stay hidden.
+    @objc private func close() {
+        slideAway()
+        dismissed = true
+    }
+
+    private func slideAway() {
         guard let panel, panel.isVisible else { return }
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.22
@@ -89,20 +108,33 @@ final class SlouchBanner {
 
         iconView.frame = NSRect(x: 16, y: (size.height - 32) / 2, width: 32, height: 32)
         titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
-        titleLabel.frame = NSRect(x: 60, y: 39, width: size.width - 76, height: 18)
+        titleLabel.frame = NSRect(x: 60, y: 39, width: size.width - 92, height: 18)
         bodyLabel.font = .systemFont(ofSize: 12)
         bodyLabel.textColor = .secondaryLabelColor
         bodyLabel.frame = NSRect(x: 60, y: 18, width: size.width - 76, height: 17)
         bodyLabel.lineBreakMode = .byTruncatingTail
-        for view in [iconView, titleLabel, bodyLabel] { background.addSubview(view) }
+        closeButton.frame = NSRect(x: size.width - 28, y: size.height - 28, width: 18, height: 18)
+        closeButton.isBordered = false
+        closeButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Close")?
+            .withSymbolConfiguration(.init(pointSize: 14, weight: .regular)
+                .applying(.init(paletteColors: [.secondaryLabelColor])))
+        closeButton.imagePosition = .imageOnly
+        closeButton.target = self
+        closeButton.action = #selector(close)
+        closeButton.toolTip = "Close"
+        for view in [iconView, titleLabel, bodyLabel, closeButton] { background.addSubview(view) }
 
-        let click = NSClickGestureRecognizer(target: self, action: #selector(clicked))
+        let click = NSClickGestureRecognizer(target: self, action: #selector(clicked(_:)))
         background.addGestureRecognizer(click)
         panel.contentView = background
         return panel
     }
 
-    @objc private func clicked() {
+    @objc private func clicked(_ gesture: NSClickGestureRecognizer) {
+        if let view = gesture.view, closeButton.frame.insetBy(dx: -6, dy: -6).contains(gesture.location(in: view)) {
+            close()
+            return
+        }
         hide()
         onClick?()
     }

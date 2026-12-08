@@ -380,7 +380,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let now = biteTracker.ongoing(at: Date())
             biteBanner.show(title: "Hands away from your mouth",
                             body: "Biting for \(BiteLog.format(now)). Today: \(BiteLog.format(biteLog.seconds + now)).",
-                            urgent: true)
+                            urgent: true, reopen: false)
         }
         refreshBiteStats()
         if now.timeIntervalSince(lastBiteLog) >= 2, let gap, gap < 1.5 {
