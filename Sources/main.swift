@@ -74,6 +74,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         banner.onClick = { [weak self] in self?.statusItem.button?.performClick(nil) }
+        // How long to slouch before the first nag; `defaults write local.situp.menubar
+        // holdSeconds 3` shortens it, e.g. for recording a demo.
+        let hold = defaults.double(forKey: "holdSeconds")
+        if hold > 0 { tracker.holdSeconds = hold }
         // `--try-alert` plays the chosen alerts once at launch, for testing.
         if CommandLine.arguments.contains("--try-alert") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.tryAlert() }
@@ -104,6 +108,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         camera.start()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            self?.log("centerStage wasOn=\(self?.camera.centerStageWasOn ?? false) nowOn=\(AVCaptureDevice.isCenterStageEnabled)")
+        }
     }
 
     // MARK: Menu

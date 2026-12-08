@@ -41,7 +41,16 @@ final class PostureCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
     }
 
+    /// Whether macOS Center Stage was auto-framing SitUp's camera before SitUp turned it off.
+    private(set) var centerStageWasOn = false
+
     private func configure() -> Bool {
+        // Center Stage keeps your face the same size and in the middle of the
+        // picture, which hides exactly the leaning in and sinking down SitUp is
+        // looking for. Take control of it and keep it off, for the full view.
+        centerStageWasOn = AVCaptureDevice.isCenterStageEnabled
+        AVCaptureDevice.centerStageControlMode = .app
+        AVCaptureDevice.isCenterStageEnabled = false
         guard let device = AVCaptureDevice.default(for: .video),
               let input = try? AVCaptureDeviceInput(device: device) else { return false }
         session.beginConfiguration()
